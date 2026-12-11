@@ -51,6 +51,8 @@ class FakeBuses:
         self.timeout_ms = timeout_ms
         self.positions = {motor: (low + high) // 2 for motor, (low, high) in RANGES.items()}
         self.torque_limits = dict.fromkeys(ALL_MOTORS, 800)
+        # EEPROM registers
+        self.eeprom = {"ModelNumber": dict.fromkeys(ALL_MOTORS, 2563), "Offset": dict.fromkeys(ALL_MOTORS, 0)}
         self.silent: set[int] = set()
         # motors that miss this many reads first, then answer
         self.miss_first: dict[int, int] = {}
@@ -82,6 +84,10 @@ class FakeBuses:
         assert register == "TorqueLimit"
         return {"arm": {motor: self.torque_limits[motor] for motor in motors}}
 
+    def read_eeprom(self, register, motors):
+        self.calls.append(("read_eeprom", register))
+        return {"arm": {motor: self.eeprom[register][motor] for motor in motors if motor not in self.silent}}
+
     def write_register(self, register, values):
         self.calls.append(("write_register", register, dict(values["arm"])))
 
@@ -92,7 +98,7 @@ class FakeBuses:
         self.closed = True
 
     def writes(self) -> list[tuple]:
-        return [call for call in self.calls if call[0] != "read_positions" and call[0] != "read_register"]
+        return [call for call in self.calls if not call[0].startswith("read_")]
 
 
 def write_calibration(directory: Path, name: str = "elrobot", ranges=RANGES) -> Path:
@@ -178,6 +184,7 @@ def test_calibration_validation(tmp_path):
 def test_construction_only_reads(robot_cfg, pin):
     robot = ElRobot(robot_cfg, pin)
     assert bus().ports == {"arm": "/dev/fake"}
+    assert bus().calls[:2] == [("read_eeprom", "ModelNumber"), ("read_eeprom", "Offset")]
     assert bus().writes() == []
     calibration = ElRobotCalibration(RANGES, LIMITS)
     np.testing.assert_allclose(robot.get_joint_position(), calibration.arm_angles(bus().positions))
@@ -192,7 +199,13 @@ def test_construction_retries_and_needs_every_motor(monkeypatch, robot_cfg, pin)
     ElRobot(robot_cfg, pin).close()
 
     monkeypatch.setattr(FakeBuses, "__init__", _init_with(silent={8}))
-    with pytest.raises(RuntimeError, match=r"Motors \[8\].*power supply"):
+    with pytest.raises(RuntimeError, match=r"Motors \[8\] on /dev/fake did not answer the ModelNumber and Offset"):
+        ElRobot(robot_cfg, pin)
+    assert bus().closed
+    assert bus().writes() == []
+
+    monkeypatch.setattr(FakeBuses, "__init__", _init_with(miss_first={8: hw.READ_ATTEMPTS}))
+    with pytest.raises(RuntimeError, match=r"Motors \[8\] on /dev/fake did not answer in 5 attempts.*power supply"):
         ElRobot(robot_cfg, pin)
     assert bus().closed
     assert bus().writes() == []
@@ -338,6 +351,65 @@ def test_gripper_mapping_and_is_grasped(robot):
     assert bus().writes()[-1] == ("write_goals", {GRIPPER_MOTOR: low + 275})
     with pytest.raises(ValueError, match="between 0 and 1"):
         gripper.set_normalized_width(1.5)
+
+
+# measured on a model 2307 gripper: its Offset register reads 63777, open and closed jaws read 1195 and 4071
+GRIPPER_RANGE_2307 = (1417, 2679)
+
+
+def test_count_shifts():
+    fake = FakeBuses({"arm": "/dev/fake"})
+    fake.eeprom["ModelNumber"][GRIPPER_MOTOR] = 2307
+    fake.eeprom["Offset"][GRIPPER_MOTOR] = 63777
+    # a negative offset on model 2563 needs no shift
+    fake.eeprom["Offset"][2] = 63498
+    shifts = hw.read_count_shifts(fake, "arm", "on /dev/fake")  # type: ignore[arg-type]
+    assert shifts == dict.fromkeys(ARM_MOTORS, 0) | {GRIPPER_MOTOR: 1470}
+    raw = {2: 10, GRIPPER_MOTOR: 4071}
+    assert hw.to_range_counts(raw, shifts) == {2: 10, GRIPPER_MOTOR: 1445}
+    assert hw.to_raw_counts(hw.to_range_counts(raw, shifts), shifts) == raw
+    assert hw.to_raw_counts({GRIPPER_MOTOR: 1417}, shifts) == {GRIPPER_MOTOR: 4043}
+
+
+def test_sign_magnitude_gripper_offset(monkeypatch, tmp_path, pin):
+    original = FakeBuses.__init__
+
+    def init(self, ports, timeout_ms=20):
+        original(self, ports, timeout_ms)
+        self.eeprom["ModelNumber"][GRIPPER_MOTOR] = 2307
+        self.eeprom["Offset"][GRIPPER_MOTOR] = 63777
+        self.eeprom["Offset"][2] = 63498
+        self.positions[GRIPPER_MOTOR] = 1195
+
+    monkeypatch.setattr(FakeBuses, "__init__", init)
+    write_calibration(tmp_path, ranges=RANGES | {GRIPPER_MOTOR: GRIPPER_RANGE_2307})
+    robot = ElRobot(ElRobotConfig(port="/dev/fake", calibration_dir=str(tmp_path)), pin)
+    gripper = ElRobotGripper(common.GripperConfig(gripper_type=common.GripperType.ElRobot), robot)
+    try:
+        assert gripper.get_normalized_width() == pytest.approx(1.0, abs=0.02)
+        bus().positions[GRIPPER_MOTOR] = 4071
+        assert gripper.get_normalized_width() == pytest.approx(0.0, abs=0.03)
+        # the arm motors are not shifted
+        calibration = ElRobotCalibration(RANGES, LIMITS)
+        np.testing.assert_allclose(robot.get_joint_position(), calibration.arm_angles(bus().positions))
+
+        # engaging holds the raw present positions
+        present = dict(bus().positions)
+        robot.engage()
+        assert bus().writes()[0] == ("write_goals", present)
+        gripper.open()
+        assert bus().writes()[-1] == ("write_goals", {GRIPPER_MOTOR: (GRIPPER_RANGE_2307[1] - 1470) % 4096})
+        assert gripper.get_normalized_width() == 1.0
+        gripper.grasp()
+        assert bus().writes()[-1] == ("write_goals", {GRIPPER_MOTOR: (GRIPPER_RANGE_2307[0] - 1470) % 4096})
+        assert gripper.get_normalized_width() == 0.0
+        bus().calls.clear()
+    finally:
+        robot.close()
+    # the release re-commands the raw present positions
+    goals = [call[1] for call in bus().calls if call[0] == "write_goals"]
+    assert goals
+    assert all(goal == bus().positions for goal in goals)
 
 
 def test_cartesian_command_slices_ik_to_arm_joints(robot):

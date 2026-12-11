@@ -39,12 +39,17 @@ class FakeLeaderBus:
         self.ports = ports
         self.role = next(iter(ports))
         self.positions = {motor: (low + high) // 2 for motor, (low, high) in LEADER_RANGES.items()}
+        self.eeprom = {"ModelNumber": dict.fromkeys(ALL_MOTORS, 2563), "Offset": dict.fromkeys(ALL_MOTORS, 0)}
         self.silent: set[int] = set()
         self.calls: list[str] = []
 
     def read_positions(self, motors=ALL_MOTORS):
         self.calls.append("read_positions")
         return {self.role: {motor: self.positions[motor] for motor in motors if motor not in self.silent}}
+
+    def read_eeprom(self, register, motors):
+        self.calls.append("read_eeprom")
+        return {self.role: {motor: self.eeprom[register][motor] for motor in motors if motor not in self.silent}}
 
     def close(self):
         self.calls.append("close")
@@ -68,6 +73,9 @@ class FakeFollowerBus:
 
     def read_positions(self, motors=ALL_MOTORS):
         return {self.role: {motor: self.positions[motor] for motor in motors}}
+
+    def read_eeprom(self, register, motors):
+        return {self.role: dict.fromkeys(motors, 2563 if register == "ModelNumber" else 0)}
 
     def write_goals(self, goals):
         self.positions.update(goals[self.role])
@@ -163,7 +171,7 @@ def test_operator_only_reads_the_leader(op):
     op.close()
     assert not op.is_alive()
     assert bus().calls.count("read_positions") > 2
-    assert set(bus().calls) == {"read_positions", "close"}
+    assert set(bus().calls) == {"read_eeprom", "read_positions", "close"}
     assert bus().calls[-1] == "close"
 
 
@@ -265,10 +273,42 @@ def test_construction_needs_calibration_and_every_motor(monkeypatch, arm_cfg):
         self.silent = {GRIPPER_MOTOR}
 
     monkeypatch.setattr(FakeLeaderBus, "__init__", silent_gripper)
-    with pytest.raises(RuntimeError, match=r"Motors \[8\] of the leader.*power supply"):
+    with pytest.raises(
+        RuntimeError, match=r"Motors \[8\] of the leader on /dev/fake-leader did not answer the ModelNumber"
+    ):
+        ElRobotLeaderOperator(ElRobotLeaderConfig(arms={"right": arm_cfg}))
+    assert bus().calls == ["read_eeprom", "read_eeprom", "close"]
+
+    def silent_positions(self, ports, timeout_ms=20):
+        original(self, ports, timeout_ms)
+        self.read_positions = lambda _motors: {self.role: {}}
+
+    monkeypatch.setattr(FakeLeaderBus, "__init__", silent_positions)
+    with pytest.raises(RuntimeError, match=r"Motors \[1, 2, 3, 4, 5, 6, 7, 8\] of the leader.*power supply"):
         ElRobotLeaderOperator(ElRobotLeaderConfig(arms={"right": arm_cfg}))
     assert bus().calls[-1] == "close"
-    assert set(bus().calls) == {"read_positions", "close"}
+
+
+def test_sign_magnitude_trigger_offset(monkeypatch, arm_cfg):
+    original = FakeLeaderBus.__init__
+
+    def init(self, ports, timeout_ms=20):
+        original(self, ports, timeout_ms)
+        self.eeprom["ModelNumber"][GRIPPER_MOTOR] = 2307
+        self.eeprom["Offset"][GRIPPER_MOTOR] = 63777
+        # a negative offset on model 2563 needs no shift
+        self.eeprom["Offset"][2] = 63498
+
+    monkeypatch.setattr(FakeLeaderBus, "__init__", init)
+    write_calibration(Path(arm_cfg.calibration_dir), "leader", LEADER_RANGES | {GRIPPER_MOTOR: (1417, 2679)})
+    leader = ElRobotLeader(arm_cfg)
+    # measured on a model 2307 motor: open and closed read 1195 and 4071
+    bus().positions[GRIPPER_MOTOR] = 1195
+    joints, gripper = leader.get_joint_and_gripper_positions()
+    assert gripper == pytest.approx(1.0, abs=0.02)
+    np.testing.assert_allclose(joints, LEADER.arm_angles(bus().positions))
+    bus().positions[GRIPPER_MOTOR] = 4071
+    assert leader.get_joint_and_gripper_positions()[1] == pytest.approx(0.0, abs=0.03)
 
 
 def test_silent_motor_is_logged_by_the_read_thread(op, caplog):
@@ -398,7 +438,7 @@ def follow_leader(monkeypatch, env, op: ElRobotLeaderOperator, atol: float):
     # tracking the leader
     np.testing.assert_allclose(tele._last_obs["right"]["joints"], leader_pose(0.04), atol=atol)
     assert tele._last_obs["right"]["gripper"][0] == pytest.approx(0.6, abs=0.05)
-    assert set(leader_bus.calls) == {"read_positions", "close"}
+    assert set(leader_bus.calls) == {"read_eeprom", "read_positions", "close"}
 
 
 def test_teleop_loop_in_simulation(monkeypatch, arm_cfg):

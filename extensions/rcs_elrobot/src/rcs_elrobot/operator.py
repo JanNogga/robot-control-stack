@@ -19,7 +19,14 @@ from rcs.envs.base import ControlMode, RelativeTo
 from rcs.operator.interface import BaseOperator, BaseOperatorConfig, TeleopCommands
 from rcs.sim.sim import Sim
 from rcs.utils import SimpleFrameRate
-from rcs_elrobot.hw import ALL_MOTORS, GRIPPER_MOTOR, READ_ATTEMPTS, ElRobotCalibration
+from rcs_elrobot.hw import (
+    ALL_MOTORS,
+    GRIPPER_MOTOR,
+    READ_ATTEMPTS,
+    ElRobotCalibration,
+    read_count_shifts,
+    to_range_counts,
+)
 
 import rcs
 from rcs import common
@@ -68,6 +75,7 @@ class ElRobotLeader:
         self._missed = dict.fromkeys(ALL_MOTORS, 0)
         self._bus = st3215_bus.Buses({BUS: config.port}, timeout_ms=config.timeout_ms)
         try:
+            self._shifts = read_count_shifts(self._bus, BUS, f"of the leader on {config.port}")
             self._counts = self._read_complete()
         except Exception:
             self._bus.close()
@@ -88,7 +96,7 @@ class ElRobotLeader:
 
     def _read(self) -> dict[int, int]:
         """Present positions in counts. A motor that misses a read keeps its last value for a few reads."""
-        got = self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {})
+        got = to_range_counts(self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {}), self._shifts)
         for motor in ALL_MOTORS:
             if motor in got:
                 self._counts[motor] = got[motor]
@@ -108,7 +116,7 @@ class ElRobotLeader:
         """One read in which every motor answered."""
         got: dict[int, int] = {}
         for _ in range(READ_ATTEMPTS):
-            got = self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {})
+            got = to_range_counts(self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {}), self._shifts)
             if all(motor in got for motor in ALL_MOTORS):
                 return dict(got)
         missing = [motor for motor in ALL_MOTORS if motor not in got]
