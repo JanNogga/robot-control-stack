@@ -9,6 +9,10 @@ still releases the arm.
 """
 
 import argparse
+import contextlib
+import os
+import sys
+import threading
 import time
 
 import numpy as np
@@ -20,6 +24,8 @@ from rcs import common
 # Size in rad of the test moves and the rate at which they are streamed.
 TEST_MOVE = 0.1
 RATE = 30.0
+# Refresh rate in Hz of the live readout in step 1.
+READOUT_RATE = 10.0
 
 
 def ramp_to(robot: ElRobot, target: np.ndarray, duration: float = 1.0) -> None:
@@ -29,6 +35,42 @@ def ramp_to(robot: ElRobot, target: np.ndarray, duration: float = 1.0) -> None:
     for i in range(1, steps + 1):
         robot.set_joint_position(start + (target - start) * i / steps)
         time.sleep(1.0 / RATE)
+
+
+def format_joints(q: np.ndarray) -> str:
+    """Joint angles in degrees, rounded to 0.1, fixed width."""
+    return " ".join(f"{d:7.1f}" for d in np.rad2deg(q))
+
+
+def format_tcp(pose: common.Pose) -> str:
+    """TCP position in m, rounded to mm, fixed width."""
+    x, y, z = pose.translation()
+    return f"x={x:7.3f} y={y:7.3f} z={z:7.3f}"
+
+
+def live_readout(robot: ElRobot, gripper: ElRobotGripper, prompt: str) -> None:
+    """Refresh joints (deg), TCP position (m) and gripper width on one line until the user presses Enter.
+
+    Only reads, the arm stays limp.
+    """
+    enter = threading.Event()
+
+    def wait_for_enter() -> None:
+        with contextlib.suppress(EOFError):
+            input()
+        enter.set()
+
+    threading.Thread(target=wait_for_enter, daemon=True).start()
+    print(prompt)
+    while not enter.is_set():
+        width = gripper.get_normalized_width()
+        line = (
+            f"joints [deg]: {format_joints(robot.get_joint_position())} | "
+            f"tcp [m]: {format_tcp(robot.get_cartesian_position())} | gripper: {width:.3f}"
+        )
+        print("\r" + line, end="", flush=True)
+        enter.wait(1.0 / READOUT_RATE)
+    print()
 
 
 def main() -> None:
@@ -49,11 +91,13 @@ def main() -> None:
     robot = ElRobot(robot_config, ik)
     gripper = ElRobotGripper(common.GripperConfig(gripper_type=common.GripperType.ElRobot), robot)
 
+    aborted = False
     try:
-        print(f"Joint positions: {robot.get_joint_position()}")
-        print(f"Cartesian position: {robot.get_cartesian_position()}")
-        print(f"Gripper width: {gripper.get_normalized_width():.3f}")
-        input("Move the arm by hand and check that the readings follow. Press Enter to engage torque...")
+        live_readout(
+            robot,
+            gripper,
+            "Move the arm by hand and check that the readings follow. Press Enter to engage torque...",
+        )
         robot.engage()
         print("Engaged, the arm should hold its pose without moving.")
 
@@ -64,7 +108,7 @@ def main() -> None:
                 target = q.copy()
                 target[joint] += offset
                 ramp_to(robot, target)
-            print(f"  joint positions: {robot.get_joint_position()}")
+            print(f"  joints [deg]: {format_joints(robot.get_joint_position())}")
 
         input("Press Enter to cycle the gripper...")
         for width in (1.0, 0.0, 1.0):
@@ -75,7 +119,8 @@ def main() -> None:
         input("Press Enter to move to the home position...")
         robot.move_home()
         time.sleep(1.0)
-        print(f"Joint positions: {robot.get_joint_position()}, home: {robot_config.q_home}")
+        assert robot_config.q_home is not None
+        print(f"Joints [deg]: {format_joints(robot.get_joint_position())}, home: {format_joints(robot_config.q_home)}")
 
         input("Press Enter for a small cartesian move down...")
         pose = robot.get_cartesian_position()
@@ -85,11 +130,18 @@ def main() -> None:
         for _ in range(int(RATE)):
             robot.set_cartesian_position(target_pose)
             time.sleep(1.0 / RATE)
-        print(f"Cartesian position now: {robot.get_cartesian_position()}")
+        print(f"TCP [m] now: {format_tcp(robot.get_cartesian_position())}")
 
         input("Support the arm, then press Enter to release it...")
+    except KeyboardInterrupt:
+        print("\nAborted.")
+        aborted = True
     finally:
         robot.close()
+    if aborted:
+        # A readout thread may still sit in input(), exit hard so the interpreter shutdown does not abort on it.
+        sys.stdout.flush()
+        os._exit(130)
     print("done")
 
 
