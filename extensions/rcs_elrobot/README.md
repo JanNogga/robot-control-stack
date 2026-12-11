@@ -93,7 +93,7 @@ gripper.grasp()
 robot.close()
 ```
 
-See `src/rcs_elrobot/scripts/test_robot.py` for a step by step bring-up script.
+Run `python -m rcs_elrobot.scripts.test_robot --port /dev/serial/by-id/usb-...` for a step by step bring-up script.
 
 ## Wrist camera
 
