@@ -166,8 +166,8 @@ def to_range_counts(raw: dict[int, int], shifts: dict[int, int]) -> dict[int, in
 
 
 def to_raw_counts(counts: dict[int, int], shifts: dict[int, int]) -> dict[int, int]:
-    """Inverse of `to_range_counts`, for goals written to the servos."""
-    return {motor: (count - shifts[motor]) % COUNTS_PER_TURN for motor, count in counts.items()}
+    """Goals for the servos; clamped to the servo's position window, not wrapped."""
+    return {motor: min(max(count - shifts[motor], 0), COUNTS_PER_TURN - 1) for motor, count in counts.items()}
 
 
 class ElRobotConfig(common.RobotConfig):
@@ -237,6 +237,7 @@ class ElRobot(common.Robot):
         self._last_goal: np.ndarray | None = None
         self._clamped_since_warning = 0
         self._last_clamp_warning = -np.inf
+        self._gripper_blocked = False
 
         self._bus = st3215_bus.Buses({BUS: cfg.port}, timeout_ms=cfg.timeout_ms)
         self._closed = False
@@ -321,6 +322,8 @@ class ElRobot(common.Robot):
     def set_gripper_width(self, width: float) -> None:
         """Command the normalized gripper width, 0 is closed and 1 is open."""
         self.engage()
+        if self._gripper_unreachable():
+            return
         self._write_goals({GRIPPER_MOTOR: self._calibration.gripper_count(width)})
 
     def move_home(self) -> None:
@@ -358,11 +361,13 @@ class ElRobot(common.Robot):
         self._assert_open()
         if self._engaged:
             return
-        counts = self._read_complete()
-        self._write_goals(counts)
+        raw = self._read_complete()
+        # the raw positions are written back as they are: a position outside the window of clamped goals
+        # (a gripper past the servo's wrap) must not be converted, or the servo would be sent into the stop
+        self._bus.write_goals({BUS: raw})
         self._bus.set_torque(True, list(ALL_MOTORS))
         self._engaged = True
-        self._last_goal = self._calibration.arm_angles(counts)
+        self._last_goal = self._calibration.arm_angles(to_range_counts(raw, self._shifts))
         logger.info("ElRobot on %s engaged, holding the present position.", self._config.port)
 
     def close(self) -> None:
@@ -389,8 +394,7 @@ class ElRobot(common.Robot):
         try:
             limits.update(self._bus.read_register("TorqueLimit", arm).get(BUS, {}))
             for i in range(steps):
-                present = to_range_counts(self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {}), self._shifts)
-                self._write_goals(present)
+                self._bus.write_goals({BUS: self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {})})
                 fraction = 1.0 - (i + 1) / steps
                 self._bus.write_register("TorqueLimit", {BUS: {m: int(limits[m] * fraction) for m in arm}})
                 time.sleep(self._config.release_duration / steps)
@@ -414,6 +418,15 @@ class ElRobot(common.Robot):
 
     def _write_goals(self, counts: dict[int, int]) -> None:
         self._bus.write_goals({BUS: to_raw_counts(counts, self._shifts)})
+
+    def _gripper_unreachable(self) -> bool:
+        """Whether the gripper sits where no clamped goal can be reached, a position servo cannot cross the wrap."""
+        offset = self._read()[GRIPPER_MOTOR] - self._shifts[GRIPPER_MOTOR]
+        blocked = not 0 <= offset < COUNTS_PER_TURN
+        if blocked and not self._gripper_blocked:
+            logger.warning("Gripper is closed past its reachable range, open it slightly by hand.")
+        self._gripper_blocked = blocked
+        return blocked
 
     def _warn_clamp(self, step: float) -> None:
         self._clamped_since_warning += 1
@@ -455,13 +468,13 @@ class ElRobot(common.Robot):
             return dict(self._counts)
 
     def _read_complete(self) -> dict[int, int]:
-        """One read in which every motor answered."""
+        """One read in which every motor answered, as raw positions."""
         got: dict[int, int] = {}
         for _ in range(READ_ATTEMPTS):
-            got = to_range_counts(self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {}), self._shifts)
+            got = self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {})
             if all(motor in got for motor in ALL_MOTORS):
                 with self._read_lock:
-                    self._counts = dict(got)
+                    self._counts = to_range_counts(got, self._shifts)
                     self._missed = dict.fromkeys(ALL_MOTORS, 0)
                     self._read_at = time.monotonic()
                 return dict(got)

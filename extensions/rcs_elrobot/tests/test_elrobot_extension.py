@@ -367,8 +367,10 @@ def test_count_shifts():
     assert shifts == dict.fromkeys(ARM_MOTORS, 0) | {GRIPPER_MOTOR: 1470}
     raw = {2: 10, GRIPPER_MOTOR: 4071}
     assert hw.to_range_counts(raw, shifts) == {2: 10, GRIPPER_MOTOR: 1445}
-    assert hw.to_raw_counts(hw.to_range_counts(raw, shifts), shifts) == raw
-    assert hw.to_raw_counts({GRIPPER_MOTOR: 1417}, shifts) == {GRIPPER_MOTOR: 4043}
+    # a present position outside the servo's window (raw 4071 is -25 after the shift) is clamped, not wrapped
+    assert hw.to_raw_counts(hw.to_range_counts(raw, shifts), shifts) == {2: 10, GRIPPER_MOTOR: 0}
+    inside = {2: 10, GRIPPER_MOTOR: 100}
+    assert hw.to_raw_counts(hw.to_range_counts(inside, shifts), shifts) == inside
 
 
 def test_sign_magnitude_gripper_offset(monkeypatch, tmp_path, pin):
@@ -393,16 +395,18 @@ def test_sign_magnitude_gripper_offset(monkeypatch, tmp_path, pin):
         calibration = ElRobotCalibration(RANGES, LIMITS)
         np.testing.assert_allclose(robot.get_joint_position(), calibration.arm_angles(bus().positions))
 
-        # engaging holds the raw present positions
+        # engaging holds the raw present positions, the gripper at raw 4071 does not move
         present = dict(bus().positions)
         robot.engage()
         assert bus().writes()[0] == ("write_goals", present)
+        bus().positions[GRIPPER_MOTOR] = 1000
         gripper.open()
         assert bus().writes()[-1] == ("write_goals", {GRIPPER_MOTOR: (GRIPPER_RANGE_2307[1] - 1470) % 4096})
         assert gripper.get_normalized_width() == 1.0
         gripper.grasp()
-        assert bus().writes()[-1] == ("write_goals", {GRIPPER_MOTOR: (GRIPPER_RANGE_2307[0] - 1470) % 4096})
-        assert gripper.get_normalized_width() == 0.0
+        assert bus().writes()[-1] == ("write_goals", {GRIPPER_MOTOR: 0})
+        # the shut goal lies below raw 0, so the servo stops at the window edge, count 1470
+        assert gripper.get_normalized_width() == pytest.approx((1470 - GRIPPER_RANGE_2307[0]) / 1262)
         bus().calls.clear()
     finally:
         robot.close()
@@ -410,6 +414,71 @@ def test_sign_magnitude_gripper_offset(monkeypatch, tmp_path, pin):
     goals = [call[1] for call in bus().calls if call[0] == "write_goals"]
     assert goals
     assert all(goal == bus().positions for goal in goals)
+
+
+def test_gripper_past_the_wrap_is_not_commanded(monkeypatch, tmp_path, pin, caplog):
+    original = FakeBuses.__init__
+
+    def init(self, ports, timeout_ms=20):
+        original(self, ports, timeout_ms)
+        self.eeprom["ModelNumber"][GRIPPER_MOTOR] = 2307
+        self.eeprom["Offset"][GRIPPER_MOTOR] = 63777
+        self.positions[GRIPPER_MOTOR] = 4071
+
+    monkeypatch.setattr(FakeBuses, "__init__", init)
+    write_calibration(tmp_path, ranges=RANGES | {GRIPPER_MOTOR: GRIPPER_RANGE_2307})
+    robot = ElRobot(ElRobotConfig(port="/dev/fake", calibration_dir=str(tmp_path)), pin)
+    gripper = ElRobotGripper(common.GripperConfig(gripper_type=common.GripperType.ElRobot), robot)
+    try:
+        robot.engage()
+        assert bus().writes()[0][1][GRIPPER_MOTOR] == 4071
+        bus().calls.clear()
+        with caplog.at_level(logging.WARNING, logger=hw.__name__):
+            gripper.open()
+            gripper.open()
+        assert not [w for w in bus().writes() if w[0] == "write_goals"]
+        warnings = [r for r in caplog.records if "closed past its reachable range" in r.getMessage()]
+        assert len(warnings) == 1
+        # the arm keeps working
+        robot.set_joint_position(robot.get_joint_position())
+        assert [w for w in bus().writes() if w[0] == "write_goals"]
+        # once the gripper is back inside the window, goals are written again
+        bus().positions[GRIPPER_MOTOR] = 1000
+        gripper.open()
+        assert bus().writes()[-1] == ("write_goals", {GRIPPER_MOTOR: GRIPPER_RANGE_2307[1] - 1470})
+    finally:
+        robot.close()
+
+
+def test_to_raw_counts_clamps_goals():
+    shifts = {GRIPPER_MOTOR: 1470}
+    assert hw.to_raw_counts({GRIPPER_MOTOR: 1417}, shifts) == {GRIPPER_MOTOR: 0}
+    assert hw.to_raw_counts({GRIPPER_MOTOR: 1470 + 5000}, shifts) == {GRIPPER_MOTOR: 4095}
+    assert hw.to_raw_counts({GRIPPER_MOTOR: 1470 + 7}, shifts) == {GRIPPER_MOTOR: 7}
+
+
+def test_gripper_goal_is_clamped_not_wrapped(monkeypatch, tmp_path, pin):
+    original = FakeBuses.__init__
+
+    def init(self, ports, timeout_ms=20):
+        original(self, ports, timeout_ms)
+        self.eeprom["ModelNumber"][GRIPPER_MOTOR] = 2307
+        self.eeprom["Offset"][GRIPPER_MOTOR] = 63777
+        self.positions[GRIPPER_MOTOR] = 1195
+
+    monkeypatch.setattr(FakeBuses, "__init__", init)
+    write_calibration(tmp_path, ranges=RANGES | {GRIPPER_MOTOR: GRIPPER_RANGE_2307})
+    robot = ElRobot(ElRobotConfig(port="/dev/fake", calibration_dir=str(tmp_path)), pin)
+    gripper = ElRobotGripper(common.GripperConfig(gripper_type=common.GripperType.ElRobot), robot)
+    try:
+        robot.engage()
+        gripper.set_normalized_width(0.0)
+        assert bus().writes()[-1] == ("write_goals", {GRIPPER_MOTOR: 0})
+        gripper.set_normalized_width(1.0)
+        assert bus().writes()[-1] == ("write_goals", {GRIPPER_MOTOR: GRIPPER_RANGE_2307[1] - 1470})
+        assert GRIPPER_RANGE_2307[1] - 1470 == 1209
+    finally:
+        robot.close()
 
 
 def test_cartesian_command_slices_ik_to_arm_joints(robot):
