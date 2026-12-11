@@ -333,6 +333,9 @@ class RobotWrapper(ActObsInfoWrapper):
     y
     """
 
+    # move_home is retried after an automatic error recovery, e.g. to clear a franka reflex error
+    MOVE_HOME_ATTEMPTS = 3
+
     def __init__(self, env, robot: common.Robot, control_mode: ControlMode, home_on_reset: bool = True):
         super().__init__(env)
         self.robot = robot
@@ -425,12 +428,19 @@ class RobotWrapper(ActObsInfoWrapper):
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         self.robot.reset()
         if self.home_on_reset:
-            exception = True
-            while exception:
+            for attempt in range(1, self.MOVE_HOME_ATTEMPTS + 1):
                 try:
                     self.robot.move_home()
-                    exception = False
+                    break
                 except Exception:
+                    if attempt == self.MOVE_HOME_ATTEMPTS:
+                        raise
+                    _logger.warning(
+                        "Moving home failed (attempt %d/%d), recovering and retrying.",
+                        attempt,
+                        self.MOVE_HOME_ATTEMPTS,
+                        exc_info=True,
+                    )
                     self.robot.automatic_error_recovery()  # type: ignore[attr-defined]
                     sleep(0.1)
         return super().reset(seed=seed, options=options)
