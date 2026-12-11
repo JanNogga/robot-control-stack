@@ -40,6 +40,8 @@ The exporter only reads from the station. It writes one file per bus, here `cali
 loads `<calibration_dir>/<id>.json`, so this file matches `calibration_dir="calibration"` and `id="elrobot"`.
 Stop the station before starting RCS, as both need the serial port.
 
+Servo model 2307 applies the Offset register as sign-magnitude, RCS shifts its counts into the calibrated range.
+
 ## Serial port
 
 Each arm has its own USB serial adapter. Your user needs access to it, on most distributions through the

@@ -6,8 +6,8 @@ the `st3215_bus` bindings, `ElRobotGripper` commands motor 8 through the same ha
 
 Lifecycle on hardware:
 
-- Construction only reads. It loads the calibration file, opens the port and requires one complete read of
-  all 8 motors, nothing is written to the servos.
+- Construction only reads. It loads the calibration file, opens the port, reads the ModelNumber and Offset
+  registers of all 8 motors and requires one complete read of their positions, nothing is written to the servos.
 - The first command (`set_joint_position`, `set_cartesian_position`, `move_home` or a gripper command) engages
   the arm, see `ElRobot.engage`. With the default env wrappers that is the `move_home` of `env.reset()`.
 - `close()` releases the arm gently, see `ElRobot.close`.
@@ -38,6 +38,11 @@ GRIPPER_LIMITS = (0.0, 2.2028)
 
 # Role name of the single bus in `st3215_bus.Buses`.
 BUS = "arm"
+
+COUNTS_PER_TURN = 4096
+
+# Servo models that apply the Offset register as sign-magnitude (bit 11 = sign), see `read_count_shifts`.
+SIGN_MAGNITUDE_MODELS = frozenset({2307})
 
 # Complete reads tried at construction and when engaging before giving up.
 READ_ATTEMPTS = 5
@@ -129,6 +134,42 @@ class ElRobotCalibration:
         return int(round(range_min + float(np.clip(width, 0.0, 1.0)) * (range_max - range_min)))
 
 
+def read_count_shifts(bus: st3215_bus.Buses, role: str, where: str) -> dict[int, int]:
+    """Per motor shift in counts from the present position to the count space of the calibrated ranges.
+
+    The calibration stores each motor's zero offset in its Offset register as 16 bit two's complement. Models
+    in `SIGN_MAGNITUDE_MODELS` apply the register as sign-magnitude, so their counts are shifted by the
+    difference of both readings. All other motors have no shift.
+    """
+    models = bus.read_eeprom("ModelNumber", list(ALL_MOTORS)).get(role, {})
+    offsets = bus.read_eeprom("Offset", list(ALL_MOTORS)).get(role, {})
+    missing = [motor for motor in ALL_MOTORS if motor not in models or motor not in offsets]
+    if missing:
+        msg = (
+            f"Motors {missing} {where} did not answer the ModelNumber and Offset reads. "
+            "Is the servo power supply on?"
+        )
+        raise RuntimeError(msg)
+    shifts = dict.fromkeys(ALL_MOTORS, 0)
+    for motor in ALL_MOTORS:
+        if models[motor] in SIGN_MAGNITUDE_MODELS:
+            register = offsets[motor]
+            twos_complement = register - 0x10000 if register & 0x8000 else register
+            sign_magnitude = -(register & 0x7FF) if register & 0x800 else register & 0x7FF
+            shifts[motor] = (sign_magnitude - twos_complement) % COUNTS_PER_TURN
+    return shifts
+
+
+def to_range_counts(raw: dict[int, int], shifts: dict[int, int]) -> dict[int, int]:
+    """Present positions as read from the servos to counts in the space of the calibrated ranges."""
+    return {motor: (count + shifts[motor]) % COUNTS_PER_TURN for motor, count in raw.items()}
+
+
+def to_raw_counts(counts: dict[int, int], shifts: dict[int, int]) -> dict[int, int]:
+    """Inverse of `to_range_counts`, for goals written to the servos."""
+    return {motor: (count - shifts[motor]) % COUNTS_PER_TURN for motor, count in counts.items()}
+
+
 class ElRobotConfig(common.RobotConfig):
     """Configuration of a single ElRobot arm on one serial port.
 
@@ -200,6 +241,7 @@ class ElRobot(common.Robot):
         self._bus = st3215_bus.Buses({BUS: cfg.port}, timeout_ms=cfg.timeout_ms)
         self._closed = False
         try:
+            self._shifts = read_count_shifts(self._bus, BUS, f"on {cfg.port}")
             self._read_complete()
         except Exception:
             self.close()
@@ -279,7 +321,7 @@ class ElRobot(common.Robot):
     def set_gripper_width(self, width: float) -> None:
         """Command the normalized gripper width, 0 is closed and 1 is open."""
         self.engage()
-        self._bus.write_goals({BUS: {GRIPPER_MOTOR: self._calibration.gripper_count(width)}})
+        self._write_goals({GRIPPER_MOTOR: self._calibration.gripper_count(width)})
 
     def move_home(self) -> None:
         """Ramp all joints to `q_home` at `home_velocity` (rad/s of the fastest joint).
@@ -317,7 +359,7 @@ class ElRobot(common.Robot):
         if self._engaged:
             return
         counts = self._read_complete()
-        self._bus.write_goals({BUS: counts})
+        self._write_goals(counts)
         self._bus.set_torque(True, list(ALL_MOTORS))
         self._engaged = True
         self._last_goal = self._calibration.arm_angles(counts)
@@ -347,8 +389,8 @@ class ElRobot(common.Robot):
         try:
             limits.update(self._bus.read_register("TorqueLimit", arm).get(BUS, {}))
             for i in range(steps):
-                present = self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {})
-                self._bus.write_goals({BUS: present})
+                present = to_range_counts(self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {}), self._shifts)
+                self._write_goals(present)
                 fraction = 1.0 - (i + 1) / steps
                 self._bus.write_register("TorqueLimit", {BUS: {m: int(limits[m] * fraction) for m in arm}})
                 time.sleep(self._config.release_duration / steps)
@@ -367,8 +409,11 @@ class ElRobot(common.Robot):
     def _write_arm(self, q: np.ndarray) -> None:
         low, high = self._config.joint_limits
         q = np.clip(q, low, high)
-        self._bus.write_goals({BUS: self._calibration.arm_counts(q)})
+        self._write_goals(self._calibration.arm_counts(q))
         self._last_goal = q
+
+    def _write_goals(self, counts: dict[int, int]) -> None:
+        self._bus.write_goals({BUS: to_raw_counts(counts, self._shifts)})
 
     def _warn_clamp(self, step: float) -> None:
         self._clamped_since_warning += 1
@@ -391,7 +436,7 @@ class ElRobot(common.Robot):
         with self._read_lock:
             if time.monotonic() - self._read_at < READ_MAX_AGE:
                 return dict(self._counts)
-        got = self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {})
+        got = to_range_counts(self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {}), self._shifts)
         with self._read_lock:
             for motor in ALL_MOTORS:
                 if motor in got:
@@ -413,7 +458,7 @@ class ElRobot(common.Robot):
         """One read in which every motor answered."""
         got: dict[int, int] = {}
         for _ in range(READ_ATTEMPTS):
-            got = self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {})
+            got = to_range_counts(self._bus.read_positions(list(ALL_MOTORS)).get(BUS, {}), self._shifts)
             if all(motor in got for motor in ALL_MOTORS):
                 with self._read_lock:
                     self._counts = dict(got)
