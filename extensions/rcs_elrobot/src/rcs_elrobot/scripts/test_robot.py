@@ -28,9 +28,8 @@ RATE = 30.0
 READOUT_RATE = 10.0
 
 
-def ramp_to(robot: ElRobot, target: np.ndarray, duration: float = 1.0) -> None:
-    """Stream a straight line to `target` in steps well below `max_joint_step`."""
-    start = robot.get_joint_position()
+def ramp_to(robot: ElRobot, start: np.ndarray, target: np.ndarray, duration: float = 1.0) -> None:
+    """Stream a straight line from `start` to `target` in steps well below `max_joint_step`."""
     steps = int(duration * RATE)
     for i in range(1, steps + 1):
         robot.set_joint_position(start + (target - start) * i / steps)
@@ -100,14 +99,18 @@ def main() -> None:
         )
         robot.engage()
         print("Engaged, the arm should hold its pose without moving.")
+        # Ramps start from the last commanded joints, not the measured ones: the servos settle below their goal under
+        # load, so a measured start would make the first step exceed max_joint_step.
+        commanded = robot.get_joint_position()
 
         for joint in range(robot_config.dof):
             input(f"Press Enter to move joint {joint + 1} by +-{TEST_MOVE} rad...")
-            q = robot.get_joint_position()
+            q = commanded.copy()
             for offset in (TEST_MOVE, -TEST_MOVE, 0.0):
                 target = q.copy()
                 target[joint] += offset
-                ramp_to(robot, target)
+                ramp_to(robot, commanded, target)
+                commanded = target
             print(f"  joints [deg]: {format_joints(robot.get_joint_position())}")
 
         input("Press Enter to cycle the gripper...")
@@ -120,17 +123,22 @@ def main() -> None:
         robot.move_home()
         time.sleep(1.0)
         assert robot_config.q_home is not None
+        commanded = np.asarray(robot_config.q_home)
         print(f"Joints [deg]: {format_joints(robot.get_joint_position())}, home: {format_joints(robot_config.q_home)}")
 
         input("Press Enter for a small cartesian move down...")
-        pose = robot.get_cartesian_position()
-        target_pose = common.Pose(
-            translation=pose.translation() + np.array([0.0, 0.0, -0.02]), quaternion=pose.rotation_q()
-        )
-        for _ in range(int(RATE)):
+        start_pose = robot.ik.forward(commanded, common.Pose()) * robot_config.tcp_offset
+        steps = int(RATE)
+        for i in range(1, steps + 1):
+            target_pose = common.Pose(
+                translation=start_pose.translation() + np.array([0.0, 0.0, -0.02 * i / steps]),
+                quaternion=start_pose.rotation_q(),
+            )
             robot.set_cartesian_position(target_pose)
             time.sleep(1.0 / RATE)
-        print(f"TCP [m] now: {format_tcp(robot.get_cartesian_position())}")
+        z_target = target_pose.translation()[2]
+        z_measured = robot.get_cartesian_position().translation()[2]
+        print(f"TCP z [m]: commanded {z_target:.3f}, measured {z_measured:.3f}")
 
         input("Support the arm, then press Enter to release it...")
     except KeyboardInterrupt:
