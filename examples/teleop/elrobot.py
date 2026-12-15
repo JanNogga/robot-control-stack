@@ -21,6 +21,7 @@ With --record, each episode is recorded to DATASET_PATH, starting with its reset
 
 import argparse
 import logging
+import multiprocessing
 
 import gymnasium as gym
 from rcs._core.common import RobotPlatform
@@ -115,7 +116,12 @@ def main():
     env_rel.reset()
     tele = TeleopLoop(env_rel, operator, env_frequency=RECORD_FPS, robot_platform=ROBOT_INSTANCE)
     with env_rel, tele:  # type: ignore
-        tele.environment_step_loop()
+        try:
+            tele.environment_step_loop()
+        finally:
+            # the MuJoCo viewer subprocess can hang while it exits, end it instead of waiting for it
+            for child in multiprocessing.active_children():
+                child.terminate()
 
 
 if __name__ == "__main__":
