@@ -187,6 +187,17 @@ def test_joints_follow_the_leader_calibration(arm_cfg):
         np.testing.assert_allclose(joints, q, atol=2e-3)
 
 
+def test_positions_below_the_servo_zero(arm_cfg):
+    leader = ElRobotLeader(arm_cfg)
+    set_leader(bus(), Q_HOME, 0.3)
+    plain = leader.get_joint_and_gripper_positions()
+    # a servo whose zero lies above the position reads count c as -(4096 - c), sign-magnitude with bit 15 set
+    bus().positions = {motor: 0x8000 | (4096 - count) for motor, count in bus().positions.items()}
+    joints, gripper = leader.get_joint_and_gripper_positions()
+    np.testing.assert_array_equal(joints, plain[0])
+    assert gripper == plain[1]
+
+
 def read_leader(arm_cfg: ElRobotLeaderArmConfig, q: np.ndarray, trigger: float = 0.0) -> tuple[np.ndarray, float]:
     leader = ElRobotLeader(arm_cfg)
     set_leader(bus(), q, trigger)
@@ -194,11 +205,11 @@ def read_leader(arm_cfg: ElRobotLeaderArmConfig, q: np.ndarray, trigger: float =
 
 
 def test_wrist_offset_default(arm_cfg):
-    assert ElRobotLeaderArmConfig().wrist_offset == pytest.approx(np.deg2rad(140.0))
-    # the leader's handle reads -140 deg where it matches the follower's gripper at its home pose
+    assert ElRobotLeaderArmConfig().wrist_offset == pytest.approx(np.pi / 2)
+    # a resting leader's handle reads about -90 deg where the follower's gripper is at 0
     arm_cfg.wrist_offset = ElRobotLeaderArmConfig().wrist_offset
     q = Q_HOME.copy()
-    q[6] = np.deg2rad(-140.0)
+    q[6] = np.deg2rad(-90.0)
     joints, _ = read_leader(arm_cfg, q)
     np.testing.assert_allclose(joints[6], 0.0, atol=2e-3)
 

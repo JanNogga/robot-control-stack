@@ -160,9 +160,22 @@ def read_count_shifts(bus: st3215_bus.Buses, role: str, where: str) -> dict[int,
     return shifts
 
 
+def decode_position(count: int) -> int:
+    """A present position as read from a servo to counts in 0..4095, decoded like NormaCore.
+
+    A position below the servo's zero reads as sign-magnitude with bit 15 set, e.g. 0x8000 | 528 is -528 and
+    decodes to 3568.
+    """
+    magnitude = count & (COUNTS_PER_TURN - 1)
+    return (COUNTS_PER_TURN - magnitude) % COUNTS_PER_TURN if count & 0x8000 else magnitude
+
+
 def to_range_counts(raw: dict[int, int], shifts: dict[int, int]) -> dict[int, int]:
-    """Present positions as read from the servos to counts in the space of the calibrated ranges."""
-    return {motor: (count + shifts[motor]) % COUNTS_PER_TURN for motor, count in raw.items()}
+    """Present positions as read from the servos to counts in the space of the calibrated ranges.
+
+    Each position is decoded with `decode_position`, then shifted by its motor's count shift.
+    """
+    return {motor: (decode_position(count) + shifts[motor]) % COUNTS_PER_TURN for motor, count in raw.items()}
 
 
 def to_raw_counts(counts: dict[int, int], shifts: dict[int, int]) -> dict[int, int]:

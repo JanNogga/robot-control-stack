@@ -151,9 +151,9 @@ Each leader has its own serial port and its own calibration, exported in the sam
 per bus, e.g. `--name <LEADER_SERIAL>=leader` for `calibration/leader.json`. Two settings of
 `ElRobotLeaderArmConfig` adapt the mapping:
 
-- `wrist_offset` (rad, default 140 deg, about 2.44 rad) is added to the leader's joint 7. It is the roll between the
-  leader's handle and the follower's gripper of the official ElRobot build, so adjust it for a differently mounted
-  handle. The result is clipped to the joint limits.
+- `wrist_offset` (rad, default 90 deg, π/2, about 1.57 rad) is added to the leader's joint 7. It is the roll
+  between the leader's handle and the follower's gripper of the official ElRobot build, so adjust it for a
+  differently mounted handle. The result is clipped to the joint limits.
 - `trigger_full_open` (default `1.0`) is how far the trigger has to travel for the follower's gripper to be fully
   open, e.g. `0.55` opens it fully at 55% of the trigger travel.
 

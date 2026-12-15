@@ -25,6 +25,7 @@ from rcs_elrobot.creators import _with_wrist_extrinsics
 from rcs_elrobot.hw import (
     ALL_MOTORS,
     ARM_MOTORS,
+    COUNTS_PER_TURN,
     GRIPPER_MOTOR,
     ElRobot,
     ElRobotCalibration,
@@ -390,6 +391,29 @@ def test_count_shifts():
     assert hw.to_raw_counts(hw.to_range_counts(raw, shifts), shifts) == {2: 10, GRIPPER_MOTOR: 0}
     inside = {2: 10, GRIPPER_MOTOR: 100}
     assert hw.to_raw_counts(hw.to_range_counts(inside, shifts), shifts) == inside
+
+
+def test_positions_below_the_servo_zero():
+    # a position below the servo's zero reads as sign-magnitude with bit 15 set, 0x8000 | 528 is -528
+    assert hw.decode_position(0x8000 | 528) == 3568
+    assert hw.decode_position(0x8000 | 1) == 4095
+    assert hw.decode_position(0x8000) == 0
+    assert all(hw.decode_position(count) == count for count in range(COUNTS_PER_TURN))
+    assert all(hw.decode_position(0x8000 | m) == -m % COUNTS_PER_TURN for m in range(COUNTS_PER_TURN))
+
+    no_shift = dict.fromkeys(ALL_MOTORS, 0)
+    raw = {1: 0x8000 | 528, 2: 0x8000, 3: 528, 4: 0, 5: 4095}
+    assert hw.to_range_counts(raw, no_shift) == {1: 3568, 2: 0, 3: 528, 4: 0, 5: 4095}
+    # the model 2307 shift applies to the decoded position: -25 reads like 4071
+    shifts = {GRIPPER_MOTOR: 1470}
+    assert hw.to_range_counts({GRIPPER_MOTOR: 0x8000 | 25}, shifts) == {GRIPPER_MOTOR: 1445}
+    # positions without bit 15 are shifted as before
+    for shift in (0, 1470):
+        assert all(
+            hw.to_range_counts({GRIPPER_MOTOR: count}, {GRIPPER_MOTOR: shift})[GRIPPER_MOTOR]
+            == (count + shift) % COUNTS_PER_TURN
+            for count in range(COUNTS_PER_TURN)
+        )
 
 
 def test_sign_magnitude_gripper_offset(monkeypatch, tmp_path, pin):

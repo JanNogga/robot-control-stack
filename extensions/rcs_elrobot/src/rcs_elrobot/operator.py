@@ -50,9 +50,10 @@ class ElRobotLeaderArmConfig:
     # The calibration is read from <calibration_dir>/<id>.json.
     id: str = "elrobot_leader"
     calibration_dir: str = "."
-    # Roll in rad between the leader's handle and the follower's gripper of the official ElRobot build. It is added to
-    # the leader's joint 7 before the result is clipped to the joint limits, adjust it for a differently mounted handle.
-    wrist_offset: float = float(np.deg2rad(140.0))
+    # Roll in rad between the leader's handle and the follower's gripper of the official ElRobot build: a resting handle
+    # reads about -90 deg where the follower's gripper is at 0. It is added to the leader's joint 7 before the result is
+    # clipped to the joint limits, adjust it for a differently mounted handle.
+    wrist_offset: float = float(np.pi / 2)
     # Trigger travel (0 to 1) at which the follower's gripper is fully open, 1.0 maps the trigger 1:1.
     trigger_full_open: float = 1.0
     # Timeout in milliseconds of a single servo request.
