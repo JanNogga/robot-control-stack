@@ -310,6 +310,8 @@ class ElRobot(common.Robot):
             raise ValueError(msg)
         self.engage()
         assert self._last_goal is not None
+        # Clip first, a target past a limit must not count as a step the arm fails to follow.
+        q = np.clip(q, *self._config.joint_limits)
         max_step = self._config.max_joint_step
         if max_step is not None:
             step = q - self._last_goal

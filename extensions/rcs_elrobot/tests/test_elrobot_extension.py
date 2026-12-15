@@ -257,6 +257,25 @@ def test_max_joint_step_clamps_and_warns(robot, caplog):
     np.testing.assert_allclose(robot.get_joint_position(), target, atol=2e-3)
 
 
+def test_targets_past_a_joint_limit_do_not_warn_about_lag(robot, caplog):
+    low, _ = robot.get_config().joint_limits
+    start = robot.get_joint_position()
+    step = 0.03
+    assert step < robot.get_config().max_joint_step
+    past = low[2] - 0.5
+    ramp = np.concatenate([np.arange(start[2], past, -step), np.arange(past, start[2], step)])
+    goals = []
+    with caplog.at_level(logging.WARNING, logger=hw.__name__):
+        for value in ramp:
+            target = start.copy()
+            target[2] = value
+            robot.set_joint_position(target)
+            goals.append(robot._last_goal[2])
+    assert not [r for r in caplog.records if "exceeds max_joint_step" in r.getMessage()]
+    assert min(goals) >= low[2] - 1e-9
+    assert min(goals) == pytest.approx(low[2])
+
+
 def test_hold_last_value_then_error_on_silent_motor(robot):
     held = robot.get_joint_position()
     bus().silent = {3}
