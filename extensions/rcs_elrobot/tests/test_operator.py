@@ -150,7 +150,8 @@ def _fakes(monkeypatch):
 @pytest.fixture()
 def arm_cfg(tmp_path) -> ElRobotLeaderArmConfig:
     write_calibration(tmp_path, "leader", LEADER_RANGES)
-    return ElRobotLeaderArmConfig(port="/dev/fake-leader", id="leader", calibration_dir=str(tmp_path))
+    # 1:1 joint mapping, the default wrist offset is covered by its own tests
+    return ElRobotLeaderArmConfig(port="/dev/fake-leader", id="leader", calibration_dir=str(tmp_path), wrist_offset=0.0)
 
 
 @pytest.fixture()
@@ -190,6 +191,16 @@ def read_leader(arm_cfg: ElRobotLeaderArmConfig, q: np.ndarray, trigger: float =
     leader = ElRobotLeader(arm_cfg)
     set_leader(bus(), q, trigger)
     return leader.get_joint_and_gripper_positions()
+
+
+def test_wrist_offset_default(arm_cfg):
+    assert ElRobotLeaderArmConfig().wrist_offset == pytest.approx(np.deg2rad(140.0))
+    # the leader's handle reads -140 deg where it matches the follower's gripper at its home pose
+    arm_cfg.wrist_offset = ElRobotLeaderArmConfig().wrist_offset
+    q = Q_HOME.copy()
+    q[6] = np.deg2rad(-140.0)
+    joints, _ = read_leader(arm_cfg, q)
+    np.testing.assert_allclose(joints[6], 0.0, atol=2e-3)
 
 
 def test_wrist_offset(arm_cfg):
@@ -327,7 +338,9 @@ def test_silent_motor_is_logged_by_the_read_thread(op, caplog):
 
 def test_consume_action_format(tmp_path, arm_cfg):
     write_calibration(tmp_path, "left_leader", LEADER_RANGES)
-    left = ElRobotLeaderArmConfig(port="/dev/fake-left", id="left_leader", calibration_dir=str(tmp_path))
+    left = ElRobotLeaderArmConfig(
+        port="/dev/fake-left", id="left_leader", calibration_dir=str(tmp_path), wrist_offset=0.0
+    )
     op = ElRobotLeaderOperator(ElRobotLeaderConfig(arms={"right": arm_cfg, "left": left}))
     try:
         assert op.controller_names == ["right", "left"]
