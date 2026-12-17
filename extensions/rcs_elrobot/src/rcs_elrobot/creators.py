@@ -56,8 +56,14 @@ def _attach_camera_set(
     env: gym.Env, camera_cfgs: dict[str, HardwareCameraCreatorConfig] | None, include_depth: bool
 ) -> gym.Env:
     camera_set = create_hardware_camera_set(camera_cfgs)
-    if camera_set is None:
+    if camera_cfgs is None or camera_set is None:
         return env
+    # The camera set opens the cameras in its polling thread, where an error, e.g. a camera that does not deliver
+    # the requested mode, only ends in a timeout of `wait_for_frames`. Opening them here first raises it right away.
+    for cfg, camera in zip(camera_cfgs.values(), camera_set.cameras, strict=True):
+        if cfg.camera_type_id == "usb":
+            camera.open()
+            camera.close()
     camera_set.start()
     camera_set.wait_for_frames()
     # sets the extrinsics, `CameraSetWrapper.reset` then waits for fresh frames that carry them

@@ -30,7 +30,7 @@ class CameraCalibration:
 
     `camera_matrix` is the 3x3 matrix K and `dist_coeffs` the five OpenCV coefficients (k1, k2, p1, p2, k3).
     The calibration carries over to any capture resolution of the same aspect ratio, assuming the camera
-    scales the full sensor image to that resolution, as the 16:9 modes of the ElRobot's U20CAM do.
+    scales the full sensor image to that resolution.
     """
 
     width: int

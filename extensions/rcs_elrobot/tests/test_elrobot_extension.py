@@ -6,6 +6,7 @@ import time
 import typing
 from pathlib import Path
 
+import cv2
 import mujoco
 import numpy as np
 import pytest
@@ -585,6 +586,19 @@ def test_usb_camera_gets_user_calibration():
     np.testing.assert_array_equal(camera.config("other").distortion_coeffs, np.zeros(5))  # type: ignore
 
 
+@pytest.mark.parametrize("creator_class", [DefaultElRobotHardwareEnv, DefaultElRobotMultiHardwareEnv])
+def test_usb_camera_gets_the_requested_mode(creator_class):
+    usb_cam = pytest.importorskip("rcs_usb_cam.camera")
+    creator = creator_class()
+    creator.camera = "/dev/video0"
+    creator.camera_width, creator.camera_height, creator.camera_fps = 640, 480, 15
+    cfg = creator.config()
+    assert cfg.camera_cfgs is not None
+    camera_cfg = cfg.camera_cfgs["wrist"].camera_cfgs["wrist"]
+    assert isinstance(camera_cfg, usb_cam.USBCameraConfig)
+    assert (camera_cfg.resolution_width, camera_cfg.resolution_height, camera_cfg.frame_rate) == (640, 480, 15)
+
+
 def test_env_lifecycle(tmp_path):
     write_calibration(tmp_path, "left")
     creator = DefaultElRobotHardwareEnv()
@@ -862,3 +876,35 @@ def test_multi_env_wrist_camera_follows_its_arm(monkeypatch, tmp_path):
         assert not np.allclose(latest_wrist_extrinsics(env), before)
     finally:
         env.close()
+
+
+class OtherModeCapture:
+    """Stands in for `cv2.VideoCapture`, delivers 1920x1080 at 30 fps whatever mode is requested."""
+
+    released = 0
+
+    def __init__(self, identifier):
+        self.identifier = identifier
+
+    def set(self, prop: int, value: float) -> bool:
+        return True
+
+    def get(self, prop: int) -> float:
+        return {cv2.CAP_PROP_FRAME_WIDTH: 1920, cv2.CAP_PROP_FRAME_HEIGHT: 1080, cv2.CAP_PROP_FPS: 30}.get(prop, 0)
+
+    def isOpened(self) -> bool:
+        return True
+
+    def release(self):
+        OtherModeCapture.released += 1
+
+
+def test_env_creation_raises_a_camera_mode_mismatch(monkeypatch, tmp_path):
+    pytest.importorskip("rcs_usb_cam")
+    monkeypatch.setattr(cv2, "VideoCapture", OtherModeCapture)
+    monkeypatch.setattr(OtherModeCapture, "released", 0)
+    creator = multi_env_creator(tmp_path)
+    # raised by the env creation itself, not only in the polling thread of the camera set
+    with pytest.raises(RuntimeError, match="Camera wrist delivers 1920x1080 at 30 fps, requested 1280x720 at 30 fps"):
+        creator.create_env(creator.config())
+    assert OtherModeCapture.released == 1

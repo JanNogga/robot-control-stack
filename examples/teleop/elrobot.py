@@ -1,14 +1,13 @@
 """
-Teleoperation of an ElRobot with an ElRobot leader arm. The leader is an ElRobot with a handle and a trigger
-in place of the gripper: its joints give the joint targets of the robot and its trigger the gripper width.
-In simulation the ElRobot in the MuJoCo viewer follows the leader, on hardware the real follower arm does. The
-leader is a real arm in both cases.
+Teleoperation of an ElRobot with an ElRobot leader arm. The leader is an ElRobot with a handle and a trigger in place of
+the gripper: its joints give the joint targets of the robot and its trigger the gripper width. In simulation the ElRobot
+in the MuJoCo viewer follows the leader, on hardware the follower arm does.
 
-Install the rcs_elrobot extension (`pip install -ve extensions/rcs_elrobot`) and pynput (`pip install pynput`),
+Install the rcs_elrobot extension as described in extensions/rcs_elrobot/README.md and pynput (`pip install pynput`),
 which reads the keys from the desktop session. Export the calibrations of the arms into CALIBRATION_DIR as
 <LEADER_ID>.json and, for hardware, <FOLLOWER_ID>.json, see "Servo calibration" in extensions/rcs_elrobot/README.md.
 
-To teleoperate the real follower arm, set ROBOT_INSTANCE to RobotPlatform.HARDWARE and FOLLOWER_PORT to its
+To teleoperate the follower arm on hardware, set ROBOT_INSTANCE to RobotPlatform.HARDWARE and FOLLOWER_PORT to its
 serial port.
 
 Keys:
@@ -21,15 +20,18 @@ With --record, each episode is recorded to DATASET_PATH, starting with its reset
 """
 
 import argparse
+import json
 import logging
 import multiprocessing
 
 import gymnasium as gym
+import numpy as np
 from rcs._core.common import RobotPlatform
 from rcs._core.sim import SimConfig
 from rcs.envs.configs import EmptyWorldElRobot
 from rcs.envs.storage_wrapper import StorageWrapper
 from rcs.operator.interface import TeleopLoop
+from rcs_elrobot.camera import CameraCalibration
 from rcs_elrobot.configs import DefaultElRobotMultiHardwareEnv
 from rcs_elrobot.operator import (
     ElRobotLeaderArmConfig,
@@ -51,6 +53,13 @@ CALIBRATION_DIR = "calibration"
 FOLLOWER_ID = "elrobot"
 LEADER_ID = "elrobot_leader"
 
+# Video device of the wrist camera on hardware, use `ls /dev/v4l/by-id/` to list them. None runs without camera.
+WRIST_CAMERA: str | None = None
+# Width, height and fps requested from the wrist camera.
+WRIST_CAMERA_MODE = (1280, 720, 30)
+# Your own calibration of the wrist camera: width, height, camera_matrix and dist_coeffs (k1, k2, p1, p2, k3).
+WRIST_CAMERA_CALIBRATION: str | None = None
+
 RECORD_FPS = 30
 
 DATASET_PATH = "elrobot_teleop"
@@ -62,6 +71,17 @@ config = ElRobotLeaderConfig(
 )
 
 
+def load_camera_calibration(path: str) -> CameraCalibration:
+    with open(path) as f:
+        data = json.load(f)
+    return CameraCalibration(
+        width=data["width"],
+        height=data["height"],
+        camera_matrix=np.array(data["camera_matrix"]),
+        dist_coeffs=np.array(data["dist_coeffs"]),
+    )
+
+
 def get_env(record: bool):
     env_rel: gym.Env
     if ROBOT_INSTANCE == RobotPlatform.HARDWARE:
@@ -70,6 +90,10 @@ def get_env(record: bool):
         env_creator.port = FOLLOWER_PORT
         env_creator.calibration_dir = CALIBRATION_DIR
         env_creator.id = FOLLOWER_ID
+        env_creator.camera = WRIST_CAMERA
+        env_creator.camera_width, env_creator.camera_height, env_creator.camera_fps = WRIST_CAMERA_MODE
+        if WRIST_CAMERA_CALIBRATION is not None:
+            env_creator.camera_calibration = load_camera_calibration(WRIST_CAMERA_CALIBRATION)
         hw_cfg = env_creator.config()
         hw_cfg.control_mode = config.operator_class.control_mode[0]
         hw_cfg.relative_to = config.operator_class.control_mode[1]

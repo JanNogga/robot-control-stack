@@ -20,6 +20,10 @@ class DefaultElRobotHardwareEnv(RCSElRobotConfigEnvCreator):
     calibration_dir = "."
     # device of the wrist camera, e.g. "/dev/video0", None runs without camera
     camera: str | None = None
+    # width, height and fps requested from the wrist camera, by default the same mode as the simulated wrist camera
+    camera_width: int = 1280
+    camera_height: int = 720
+    camera_fps: int = 30
     # your own calibration of the wrist camera, None reports all zero intrinsics
     camera_calibration: CameraCalibration | None = None
 
@@ -47,10 +51,9 @@ class DefaultElRobotHardwareEnv(RCSElRobotConfigEnvCreator):
                     camera_cfgs={
                         "wrist": usb_camera_config(
                             self.camera,
-                            # a native 16:9 mode of the U20CAM, the same as the simulated wrist camera
-                            resolution_width=1280,
-                            resolution_height=720,
-                            frame_rate=30,
+                            resolution_width=self.camera_width,
+                            resolution_height=self.camera_height,
+                            frame_rate=self.camera_fps,
                             calibration=self.camera_calibration,
                         )
                     },
@@ -78,6 +81,10 @@ class DefaultElRobotMultiHardwareEnv(RCSElRobotMultiConfigEnvCreator):
     calibration_dir = "."
     # device of the wrist camera, e.g. "/dev/video0", None runs without camera
     camera: str | None = None
+    # width, height and fps requested from the wrist camera, by default the same mode as the simulated wrist camera
+    camera_width: int = 1280
+    camera_height: int = 720
+    camera_fps: int = 30
     # your own calibration of the wrist camera, None reports all zero intrinsics
     camera_calibration: CameraCalibration | None = None
 
@@ -87,6 +94,9 @@ class DefaultElRobotMultiHardwareEnv(RCSElRobotMultiConfigEnvCreator):
         base.id = self.id
         base.calibration_dir = self.calibration_dir
         base.camera = self.camera
+        base.camera_width = self.camera_width
+        base.camera_height = self.camera_height
+        base.camera_fps = self.camera_fps
         base.camera_calibration = self.camera_calibration
         cfg = base.config()
 
