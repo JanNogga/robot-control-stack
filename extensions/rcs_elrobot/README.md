@@ -1,59 +1,64 @@
 # RCS ElRobot Extension
 
 Support for [ElRobot](https://github.com/norma-core/norma-core/tree/main/hardware/elrobot), NormaCore's open
-source, fully 3D printed 7 DoF arm, in RCS. The servos are driven through
-[`st3215-bus`](https://pypi.org/project/st3215-bus/), Python bindings built on NormaCore's ST3215 protocol code.
+source 7 DoF arm, and its leader arm in RCS. The servos are driven through
+[`st3215-bus`](https://pypi.org/project/st3215-bus/).
 
 This extension depends on [`rcs-core`](https://pypi.org/project/rcs-core/).
+Documentation: <https://robotcontrolstack.org/extensions/rcs_elrobot>
 
 ## Installation
 
-Install from PyPI, with the `camera` extra for the wrist camera:
-
 ```shell
-pip install rcs-elrobot
 pip install "rcs-elrobot[camera]"
 ```
 
-Warning: plain `pip install rcs-elrobot` will install the published `rcs-core` dependency from PyPI.
-
-If you want this extension to use your local RCS checkout instead of the published `rcs-core` package, first
-install the main package from the repository root:
+From a checkout, at the repository root:
 
 ```shell
 pip install -ve . --no-build-isolation
+pip install -ve extensions/rcs_usb_cam
 pip install -ve "extensions/rcs_elrobot[camera]"
+```
+
+The `camera` extra is for the wrist camera.
+
+## Serial port
+
+```shell
+sudo usermod -aG dialout $USER    # log in again afterwards
+ls /dev/serial/by-id/              # stable port names of the arms
 ```
 
 ## Servo calibration
 
-RCS maps encoder counts to joint angles with the per motor ranges of NormaCore's calibration. Calibrate the arm
-in NormaCore's station as usual and save the calibration there. Then, with the station running with `--tcp`,
-export it with the `st3215-export-calibration` tool that ships with `st3215-bus`:
+Run all commands from one directory, `calibration/` is relative to it.
+
+Start NormaCore's station with its TCP interface
+([instructions](https://github.com/norma-core/norma-core/tree/main/software/station/bin/station)), then calibrate
+and save both arms in its UI:
 
 ```shell
-st3215-export-calibration --list                                  # buses known to the station
-st3215-export-calibration --out calibration --name <SERIAL>=elrobot
+station --web --tcp 127.0.0.1:8888
 ```
 
-The exporter only reads from the station. It writes one file per bus, here `calibration/elrobot.json`. RCS
-loads `<calibration_dir>/<id>.json`, so this file matches `calibration_dir="calibration"` and `id="elrobot"`.
-Stop the station before starting RCS, as both need the serial port.
-
-Servo model 2307 applies the Offset register as sign-magnitude, RCS shifts its counts into the calibrated range.
-
-## Serial port
-
-Each arm has its own USB serial adapter. Your user needs access to it, on most distributions through the
-`dialout` group:
+With the station running, export both arms:
 
 ```shell
-sudo usermod -aG dialout $USER     # log in again afterwards
-ls -l /dev/serial/by-id/           # stable device names
+st3215-export-calibration --list    # serials and ports of the buses
+st3215-export-calibration --out calibration --name <FOLLOWER_SERIAL>=elrobot --name <LEADER_SERIAL>=elrobot_leader
 ```
 
-`/dev/ttyACM*` numbers can change between boots, prefer the `/dev/serial/by-id/` path or a udev rule that
-gives the adapter a fixed name.
+This writes `calibration/elrobot.json` and `calibration/elrobot_leader.json`. Stop the station before using RCS,
+both need the serial ports.
+
+## Bring-up
+
+```shell
+python -m rcs_elrobot.scripts.test_robot --port /dev/serial/by-id/usb-...
+```
+
+Steps through readout, joint moves, gripper, home and release. Reads `calibration/elrobot.json`. The arm moves.
 
 ## Usage
 
@@ -64,7 +69,6 @@ from rcs_elrobot.configs import DefaultElRobotHardwareEnv
 env_creator = DefaultElRobotHardwareEnv()
 env_creator.port = "/dev/serial/by-id/usb-..."
 env_creator.calibration_dir = "calibration"
-env_creator.id = "elrobot"
 
 cfg = env_creator.config()
 cfg.control_mode = ControlMode.JOINTS
@@ -75,149 +79,58 @@ obs, info = env.reset()
 env.close()
 ```
 
-The robot and the gripper share one servo bus, motors 1 to 7 are the arm joints and motor 8 is the gripper.
-`create_env` builds the `ElRobotGripper` from the same `ElRobot` instance, and closing the env closes the bus
-once.
+## Teleoperation with the leader arm
 
-Without the env wrappers:
-
-```python
-from rcs import common
-from rcs_elrobot.hw import ElRobot, ElRobotConfig, ElRobotGripper
-
-cfg = ElRobotConfig(port="/dev/ttyACM0", calibration_dir="calibration", id="elrobot")
-ik = common.Pin(cfg.kinematic_model_path, cfg.attachment_site, joint_limits=cfg.joint_limits)
-robot = ElRobot(cfg, ik)
-gripper = ElRobotGripper(common.GripperConfig(gripper_type=common.GripperType.ElRobot), robot)
-
-robot.move_home()
-gripper.grasp()
-robot.close()
+```shell
+pip install pynput
+python examples/teleop/elrobot.py              # simulation by default
+python examples/teleop/elrobot.py --record     # records every episode to DATASET_PATH
 ```
 
-Run `python -m rcs_elrobot.scripts.test_robot --port /dev/serial/by-id/usb-...` for a step by step bring-up script.
+Set `LEADER_PORT` in `examples/teleop/elrobot.py`. For hardware also set
+`ROBOT_INSTANCE = RobotPlatform.HARDWARE` and `FOLLOWER_PORT`. For the wrist camera see [Wrist camera](#wrist-camera).
+
+- `s`: sync the follower to the leader (3 s), then follow.
+- `r`: mark a failure and reset, then `s` again.
+- Ctrl+C: end the session. On hardware press it once, the arm sinks to rest over `release_duration` (3 s).
+
+`ElRobotLeaderArmConfig` settings:
+
+- `wrist_offset` (default π/2): roll between the leader handle and the follower gripper of the official build.
+- `trigger_full_open` (default `1.0`): trigger travel that fully opens the gripper, e.g. `0.55`.
 
 ## Wrist camera
 
-Set `camera` of `DefaultElRobotHardwareEnv` or `DefaultElRobotMultiHardwareEnv` to the video device of the wrist
-camera, e.g. a path from `/dev/v4l/by-id/`. It is read through `rcs_usb_cam` at 1280x720 and 30 fps, the same mode
-as the simulated wrist camera, and shows up as `wrist` in the observations.
+Calibrate the camera with OpenCV (`cv2.calibrateCamera`, 5 distortion coefficients) and save the result as
+`calibration/wrist_camera.json`, with `w` x `h` the resolution of your calibration images:
 
-This extension ships no camera intrinsics. Without your own calibration the camera reports all zero intrinsics.
-To use yours, pass the camera matrix and distortion coefficients of a calibration with OpenCV's
-`cv2.calibrateCamera` and its default five coefficient model (k1, k2, p1, p2, k3), together with the
-resolution of the calibration images:
-
-```python
-import numpy as np
-from rcs_elrobot.camera import CameraCalibration
-
-env_creator.camera = "/dev/v4l/by-id/usb-...-video-index0"
-env_creator.camera_calibration = CameraCalibration(
-    width=1920,
-    height=1080,
-    camera_matrix=np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]]),
-    dist_coeffs=np.array([k1, k2, p1, p2, k3]),
-)
+```json
+{
+  "width": w,
+  "height": h,
+  "camera_matrix": [[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]],
+  "dist_coeffs": [k1, k2, p1, p2, k3]
+}
 ```
 
-A calibration carries over to a capture resolution of the same aspect ratio by scaling fx, fy, cx and cy,
-which holds for cameras that scale the full sensor image, like the 16:9 modes of the ElRobot's U20CAM. A
-resolution of another aspect ratio raises an error, calibrate at the resolution you capture with in that case.
-
-### Extrinsics
-
-The extrinsics of the wrist camera are filled in automatically, as the transform from world (the robot base) to
-camera, the same as in simulation. They are computed for every frame from the latest joint reading of the arm and
-the camera mount in the kinematic model, so no measurement is needed. To override them, pass your own
-`rcs.camera.hw.CalibrationStrategy` for the wrist camera:
+Then set in `examples/teleop/elrobot.py`:
 
 ```python
-cfg = env_creator.config()
-cfg.camera_cfgs["wrist"].calibration = {"wrist": my_strategy}
-env = env_creator.create_env(cfg)
+WRIST_CAMERA = "/dev/v4l/by-id/usb-...-video-index0"
+WRIST_CAMERA_CALIBRATION = "calibration/wrist_camera.json"
 ```
 
-Without the env wrappers, `rcs_elrobot.camera.WristCameraCalibration(robot, camera_in_flange=pose)` takes the
-pose of a measured mount relative to the robot's `attachment_site`.
+RCS requests 1280x720 at 30 fps and raises an error if the camera delivers another mode. Set `WRIST_CAMERA_MODE`, or
+in your own code `camera_width`, `camera_height` and `camera_fps`, to request another one.
 
-## Leader arm teleoperation
-
-`ElRobotLeaderOperator` drives an ElRobot from an ElRobot leader arm, a second ElRobot with a handle and a
-trigger in place of the gripper. Motors 1 to 7 of the leader give the joint targets of the follower, motor 8, the
-trigger, gives its gripper width. The leader's servos are only read.
-
-Each leader has its own serial port and its own calibration, exported in the same way as the follower's, one file
-per bus, e.g. `--name <LEADER_SERIAL>=leader` for `calibration/leader.json`. Two settings of
-`ElRobotLeaderArmConfig` adapt the mapping:
-
-- `wrist_offset` (rad, default 90 deg, π/2, about 1.57 rad) is added to the leader's joint 7. It is the roll
-  between the leader's handle and the follower's gripper of the official ElRobot build, so adjust it for a
-  differently mounted handle. The result is clipped to the joint limits.
-- `trigger_full_open` (default `1.0`) is how far the trigger has to travel for the follower's gripper to be fully
-  open, e.g. `0.55` opens it fully at 55% of the trigger travel.
-
-`TeleopLoop` addresses robots by name, so use `DefaultElRobotMultiHardwareEnv`: it puts the arm into a
-`MultiRobotWrapper` under `robot_name`, the same key as the leader in `arms`, and the wrist camera on top of it, so
-its frames are in `obs["frames"]`. The leader sends absolute joint targets, so the env runs with
-`RelativeTo.NONE`:
-
-```python
-from rcs.envs.base import RelativeTo
-from rcs.operator.interface import TeleopLoop
-from rcs_elrobot.configs import DefaultElRobotMultiHardwareEnv
-from rcs_elrobot.operator import ElRobotLeaderArmConfig, ElRobotLeaderConfig, ElRobotLeaderOperator
-
-env_creator = DefaultElRobotMultiHardwareEnv()
-env_creator.robot_name = "right"
-env_creator.port = "/dev/serial/by-id/usb-...follower..."
-env_creator.calibration_dir = "calibration"
-cfg = env_creator.config()
-cfg.relative_to = RelativeTo.NONE
-cfg.wrapper_cfg.binary_gripper = False
-env = env_creator.create_env(cfg)
-
-operator = ElRobotLeaderOperator(
-    ElRobotLeaderConfig(
-        arms={
-            "right": ElRobotLeaderArmConfig(
-                port="/dev/serial/by-id/usb-...leader...", id="leader", calibration_dir="calibration"
-            )
-        },
-        simulation=False,
-    )
-)
-tele = TeleopLoop(env, operator, env_frequency=30)
-with env, tele:
-    tele.environment_step_loop()
-```
-
-Keys, with `pynput` installed: `s` moves the follower to the leader and starts following, `r` marks a
-failure and resets the env, after which `s` syncs again.
-
-Several leaders work the same way, one entry in `arms` per robot. The simulated `rcs/elrobot` env is already a
-`MultiRobotWrapper` with the robot `right`.
+Without a calibration the recorded intrinsics are zero. The extrinsics are computed from the joint positions. In your
+own code, set `camera` and `camera_calibration` (`rcs_elrobot.camera.CameraCalibration`, same four fields) of
+`DefaultElRobotHardwareEnv` or `DefaultElRobotMultiHardwareEnv`.
 
 ## Safety notes
 
-- Creating the robot only reads from the servos. Torque is enabled by the first command, after the goal of
-  every motor has been set to its present position, so the arm holds where it is and does not snap to an old
-  goal.
-- `close()` releases the arm gently: over `release_duration` seconds the torque limit of the arm motors is
-  ramped down while their present position is commanded, so the arm sinks to rest instead of dropping. A
-  process that is killed leaves the servos holding their last goal.
-- `max_joint_step` (default 0.05 rad) bounds how far a joint may move per `set_joint_position` call, measured
-  from the last commanded goal. Larger steps are clamped and a warning is logged, as the arm then lags behind
-  the commands. Stream commands in smaller steps, or set it to `None` to disable the limit.
-- A motor that misses a read keeps its last position for up to `max_missed_reads` reads, after that the robot
-  raises an error.
-- The extension writes no servo settings and nothing to the servos' EEPROM, the arm runs with the settings
-  from NormaCore.
-- The gripper is position controlled. `grasp()` and `shut()` both close the jaws, `is_grasped()` reports a
-  grasp while closing jaws stop short of closed.
-
-## Simulation
-
-The matching simulated env is registered as `rcs/elrobot` in core RCS. It uses the same model,
-`assets/robots/elrobot/elrobot.xml`, with the same joint limits, home pose and a 1280x720 wrist camera, so
-joint and cartesian targets carry over between simulation and hardware.
+- Torque is enabled by the first command, holding the present position.
+- `max_joint_step` (default 0.05 rad) bounds the joint step per command, larger steps are clamped with a warning.
+- `close()` lets the arm sink to rest over `release_duration` (default 3 s). A killed process leaves the servos
+  holding their last goal.
+- Nothing is written to the servos' EEPROM, the arm runs with its NormaCore settings.
