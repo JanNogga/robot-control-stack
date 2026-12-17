@@ -99,9 +99,9 @@ Run `python -m rcs_elrobot.scripts.test_robot --port /dev/serial/by-id/usb-...` 
 
 ## Wrist camera
 
-Set `DefaultElRobotHardwareEnv.camera` to the video device of the wrist camera, e.g. a path from
-`/dev/v4l/by-id/`. It is read through `rcs_usb_cam` at 1280x720 and 30 fps, the same mode as the simulated
-wrist camera, and shows up as `wrist` in the observations.
+Set `camera` of `DefaultElRobotHardwareEnv` or `DefaultElRobotMultiHardwareEnv` to the video device of the wrist
+camera, e.g. a path from `/dev/v4l/by-id/`. It is read through `rcs_usb_cam` at 1280x720 and 30 fps, the same mode
+as the simulated wrist camera, and shows up as `wrist` in the observations.
 
 This extension ships no camera intrinsics. Without your own calibration the camera reports all zero intrinsics.
 To use yours, pass the camera matrix and distortion coefficients of a calibration with OpenCV's
@@ -157,22 +157,25 @@ per bus, e.g. `--name <LEADER_SERIAL>=leader` for `calibration/leader.json`. Two
 - `trigger_full_open` (default `1.0`) is how far the trigger has to travel for the follower's gripper to be fully
   open, e.g. `0.55` opens it fully at 55% of the trigger travel.
 
-`TeleopLoop` addresses robots by name, so the arm's env is wrapped in a `MultiRobotWrapper`, with the same key as
-the leader in `arms`. The leader sends absolute joint targets, so the env runs with `RelativeTo.NONE`:
+`TeleopLoop` addresses robots by name, so use `DefaultElRobotMultiHardwareEnv`: it puts the arm into a
+`MultiRobotWrapper` under `robot_name`, the same key as the leader in `arms`, and the wrist camera on top of it, so
+its frames are in `obs["frames"]`. The leader sends absolute joint targets, so the env runs with
+`RelativeTo.NONE`:
 
 ```python
-from rcs.envs.base import CoverWrapper, MultiRobotWrapper, RelativeTo
+from rcs.envs.base import RelativeTo
 from rcs.operator.interface import TeleopLoop
-from rcs_elrobot.configs import DefaultElRobotHardwareEnv
+from rcs_elrobot.configs import DefaultElRobotMultiHardwareEnv
 from rcs_elrobot.operator import ElRobotLeaderArmConfig, ElRobotLeaderConfig, ElRobotLeaderOperator
 
-env_creator = DefaultElRobotHardwareEnv()
+env_creator = DefaultElRobotMultiHardwareEnv()
+env_creator.robot_name = "right"
 env_creator.port = "/dev/serial/by-id/usb-...follower..."
 env_creator.calibration_dir = "calibration"
 cfg = env_creator.config()
 cfg.relative_to = RelativeTo.NONE
 cfg.wrapper_cfg.binary_gripper = False
-env = CoverWrapper(MultiRobotWrapper({"right": env_creator.create_env(cfg)}))
+env = env_creator.create_env(cfg)
 
 operator = ElRobotLeaderOperator(
     ElRobotLeaderConfig(

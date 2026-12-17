@@ -4,7 +4,9 @@ from rcs.envs.base import ControlMode, RelativeTo
 from rcs_elrobot.camera import CameraCalibration, usb_camera_config
 from rcs_elrobot.creators import (
     ElRobotHardwareEnvCreatorConfig,
+    ElRobotMultiHardwareEnvCreatorConfig,
     RCSElRobotConfigEnvCreator,
+    RCSElRobotMultiConfigEnvCreator,
 )
 from rcs_elrobot.hw import ElRobotConfig
 
@@ -60,6 +62,39 @@ class DefaultElRobotHardwareEnv(RCSElRobotConfigEnvCreator):
             robot_cfg=robot_cfg,
             gripper_cfg=GripperConfig(gripper_type=GripperType.ElRobot),
             camera_cfgs=camera_cfgs,
+            max_relative_movement=0.2,
+            relative_to=RelativeTo.LAST_STEP,
+            frequency=30.0,
+        )
+
+
+class DefaultElRobotMultiHardwareEnv(RCSElRobotMultiConfigEnvCreator):
+    """One ElRobot addressed by `robot_name`, e.g. for `TeleopLoop`, with the wrist camera on top of the arms."""
+
+    robot_name = "right"
+    port = "/dev/ttyACM0"
+    # the calibration is read from <calibration_dir>/<id>.json
+    id = "elrobot"
+    calibration_dir = "."
+    # device of the wrist camera, e.g. "/dev/video0", None runs without camera
+    camera: str | None = None
+    # your own calibration of the wrist camera, None reports all zero intrinsics
+    camera_calibration: CameraCalibration | None = None
+
+    def config(self) -> ElRobotMultiHardwareEnvCreatorConfig:
+        base = DefaultElRobotHardwareEnv()
+        base.port = self.port
+        base.id = self.id
+        base.calibration_dir = self.calibration_dir
+        base.camera = self.camera
+        base.camera_calibration = self.camera_calibration
+        cfg = base.config()
+
+        return ElRobotMultiHardwareEnvCreatorConfig(
+            control_mode=ControlMode.JOINTS,
+            robot_cfgs={self.robot_name: cfg.robot_cfg},
+            gripper_cfgs={self.robot_name: cfg.gripper_cfg},
+            camera_cfgs=cfg.camera_cfgs,
             max_relative_movement=0.2,
             relative_to=RelativeTo.LAST_STEP,
             frequency=30.0,

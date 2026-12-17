@@ -15,6 +15,7 @@ from rcs.envs.base import (
     CoverWrapper,
     GripperWrapper,
     HardwareEnv,
+    MultiRobotWrapper,
     RelativeActionSpace,
     RelativeTo,
     RobotWrapper,
@@ -102,5 +103,49 @@ class RCSElRobotConfigEnvCreator(RCSEnvCreator[ElRobotHardwareEnvCreatorConfig])
         return CoverWrapper(env)
 
     def config(self) -> ElRobotHardwareEnvCreatorConfig:
+        msg = "Implement config() in a subclass or pass `cfg=` explicitly."
+        raise NotImplementedError(msg)
+
+
+@dataclass(kw_only=True)
+class ElRobotMultiHardwareEnvCreatorConfig:
+    robot_cfgs: dict[str, ElRobotConfig]
+    control_mode: ControlMode
+    gripper_cfgs: dict[str, GripperConfig | None] | None = None
+    camera_cfgs: dict[str, HardwareCameraCreatorConfig] | None = None
+    wrist_camera_arm: str | None = None
+    """Name of the arm in `robot_cfgs` the wrist camera is mounted on, None means the first one."""
+    max_relative_movement: float | tuple[float, float] | None = None
+    relative_to: RelativeTo = RelativeTo.LAST_STEP
+    robot_to_shared_base_frame: dict[str, rcs.common.Pose] | None = None
+    frequency: float | None = 30.0
+    """Control frequency in Hz, rate limits env.step(). None disables rate limiting."""
+    wrapper_cfg: WrapperConfig = field(default_factory=WrapperConfig)
+
+
+class RCSElRobotMultiConfigEnvCreator(RCSEnvCreator[ElRobotMultiHardwareEnvCreatorConfig]):
+    def create_env(self, cfg: ElRobotMultiHardwareEnvCreatorConfig) -> gym.Env:
+        envs: dict[str, gym.Env] = {}
+        for robot_name, robot_cfg in cfg.robot_cfgs.items():
+            envs[robot_name] = RCSElRobotConfigEnvCreator().create_env(
+                ElRobotHardwareEnvCreatorConfig(
+                    robot_cfg=robot_cfg,
+                    control_mode=cfg.control_mode,
+                    gripper_cfg=cfg.gripper_cfgs[robot_name] if cfg.gripper_cfgs is not None else None,
+                    # The cameras are attached once around the combined env instead of per arm.
+                    camera_cfgs=None,
+                    max_relative_movement=cfg.max_relative_movement,
+                    relative_to=cfg.relative_to,
+                    frequency=cfg.frequency,
+                    wrapper_cfg=cfg.wrapper_cfg,
+                )
+            )
+        env: gym.Env = MultiRobotWrapper(envs, cfg.robot_to_shared_base_frame)
+        # the wrist camera's extrinsics follow the joints of the arm it is mounted on
+        wrist_arm = envs[cfg.wrist_camera_arm or next(iter(envs))].get_wrapper_attr("robot")
+        env = _attach_camera_set(env, _with_wrist_extrinsics(cfg.camera_cfgs, wrist_arm), cfg.wrapper_cfg.include_depth)
+        return CoverWrapper(env)
+
+    def config(self) -> ElRobotMultiHardwareEnvCreatorConfig:
         msg = "Implement config() in a subclass or pass `cfg=` explicitly."
         raise NotImplementedError(msg)

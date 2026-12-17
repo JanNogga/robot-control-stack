@@ -26,11 +26,10 @@ import multiprocessing
 import gymnasium as gym
 from rcs._core.common import RobotPlatform
 from rcs._core.sim import SimConfig
-from rcs.envs.base import CoverWrapper, MultiRobotWrapper
 from rcs.envs.configs import EmptyWorldElRobot
 from rcs.envs.storage_wrapper import StorageWrapper
 from rcs.operator.interface import TeleopLoop
-from rcs_elrobot.configs import DefaultElRobotHardwareEnv
+from rcs_elrobot.configs import DefaultElRobotMultiHardwareEnv
 from rcs_elrobot.operator import (
     ElRobotLeaderArmConfig,
     ElRobotLeaderConfig,
@@ -65,7 +64,8 @@ config = ElRobotLeaderConfig(
 def get_env(record: bool):
     env_rel: gym.Env
     if ROBOT_INSTANCE == RobotPlatform.HARDWARE:
-        env_creator = DefaultElRobotHardwareEnv()
+        env_creator = DefaultElRobotMultiHardwareEnv()
+        env_creator.robot_name = ROBOT_NAME
         env_creator.port = FOLLOWER_PORT
         env_creator.calibration_dir = CALIBRATION_DIR
         env_creator.id = FOLLOWER_ID
@@ -74,7 +74,7 @@ def get_env(record: bool):
         hw_cfg.relative_to = config.operator_class.control_mode[1]
         hw_cfg.frequency = RECORD_FPS
         hw_cfg.wrapper_cfg.binary_gripper = False
-        env_rel = CoverWrapper(MultiRobotWrapper({ROBOT_NAME: env_creator.create_env(hw_cfg)}))
+        env_rel = env_creator.create_env(hw_cfg)
         operator = ElRobotLeaderOperator(config)
     else:
         scene = EmptyWorldElRobot()
@@ -115,7 +115,8 @@ def main():
     env_rel, operator = get_env(args.record)
     env_rel.reset()
     tele = TeleopLoop(env_rel, operator, env_frequency=RECORD_FPS, robot_platform=ROBOT_INSTANCE)
-    with env_rel, tele:  # type: ignore
+    # StorageWrapper.close does not close the env it wraps: closing it stops the camera and releases the arm
+    with env_rel.env, env_rel, tele:  # type: ignore
         try:
             tele.environment_step_loop()
         finally:

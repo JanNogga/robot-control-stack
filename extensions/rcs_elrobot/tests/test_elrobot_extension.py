@@ -20,7 +20,10 @@ from rcs_elrobot.camera import (
     camera_in_flange,
     usb_camera_config,
 )
-from rcs_elrobot.configs import DefaultElRobotHardwareEnv
+from rcs_elrobot.configs import (
+    DefaultElRobotHardwareEnv,
+    DefaultElRobotMultiHardwareEnv,
+)
 from rcs_elrobot.creators import _with_wrist_extrinsics
 from rcs_elrobot.hw import (
     ALL_MOTORS,
@@ -780,5 +783,82 @@ def test_env_observes_wrist_extrinsics(monkeypatch, tmp_path):
         REAL_SLEEP(0.1)
         frames = env.get_wrapper_attr("camera_set").get_latest_frames()
         np.testing.assert_allclose(frames.frames["wrist"].camera.color.extrinsics, expected.pose_matrix(), atol=1e-12)
+    finally:
+        env.close()
+
+
+def multi_env_creator(tmp_path) -> DefaultElRobotMultiHardwareEnv:
+    write_calibration(tmp_path)
+    creator = DefaultElRobotMultiHardwareEnv()
+    creator.port = "/dev/fake"
+    creator.calibration_dir = str(tmp_path)
+    creator.camera = "/dev/video-fake"
+    return creator
+
+
+def latest_wrist_extrinsics(env) -> np.ndarray:
+    # wait for a frame taken after the last read of the arm
+    REAL_SLEEP(0.1)
+    frames = env.get_wrapper_attr("camera_set").get_latest_frames()
+    return frames.frames["wrist"].camera.color.extrinsics
+
+
+def test_multi_env_observes_wrist_camera_above_the_arm(monkeypatch, tmp_path):
+    monkeypatch.setitem(rcs.registry.CAMERAS._factories, "usb", FakeCamera)
+    creator = multi_env_creator(tmp_path)
+    creator.robot_name = "left"
+    cfg = creator.config()
+    env = creator.create_env(cfg)
+    try:
+        obs, _ = env.reset()
+        # top level frames, which StorageWrapper stores as JPEG, none in the arm's observation
+        assert set(obs) == {"left", "frames"}
+        assert "frames" not in obs["left"]
+        assert obs["frames"]["wrist"]["rgb"]["extrinsics"].shape == (4, 4)
+
+        # TeleopLoop finds the arm by its name
+        robot = env.get_wrapper_attr("envs")["left"].get_wrapper_attr("robot")
+        robot_cfg = cfg.robot_cfgs["left"]
+        mount = camera_in_flange(robot_cfg.kinematic_model_path, robot_cfg.attachment_site)
+
+        def expected() -> np.ndarray:
+            return (robot.ik.forward(robot.get_last_joint_position(), common.Pose()) * mount).inverse().pose_matrix()
+
+        before = latest_wrist_extrinsics(env)
+        np.testing.assert_allclose(before, expected(), atol=1e-12)
+        # the extrinsics follow the joints of the arm
+        bus().positions[1] += 200
+        robot.get_joint_position()
+        after = latest_wrist_extrinsics(env)
+        assert not np.allclose(after, before)
+        np.testing.assert_allclose(after, expected(), atol=1e-12)
+    finally:
+        env.close()
+    # closing the env also releases the arm
+    assert bus().writes()[-2] == ("set_torque", False, list(ALL_MOTORS))
+    assert bus().closed
+
+
+def test_multi_env_wrist_camera_follows_its_arm(monkeypatch, tmp_path):
+    monkeypatch.setitem(rcs.registry.CAMERAS._factories, "usb", FakeCamera)
+    cfg = multi_env_creator(tmp_path).config()
+    arm = cfg.robot_cfgs["right"]
+    cfg.robot_cfgs = {"left": arm, "right": arm}
+    cfg.gripper_cfgs = None
+    cfg.wrist_camera_arm = "right"
+    env = DefaultElRobotMultiHardwareEnv().create_env(cfg)
+    try:
+        env.reset()
+        envs = env.get_wrapper_attr("envs")
+        left_bus, right_bus = FakeBuses.instances
+        before = latest_wrist_extrinsics(env)
+
+        left_bus.positions[1] += 200
+        envs["left"].get_wrapper_attr("robot").get_joint_position()
+        np.testing.assert_array_equal(latest_wrist_extrinsics(env), before)
+
+        right_bus.positions[1] += 200
+        envs["right"].get_wrapper_attr("robot").get_joint_position()
+        assert not np.allclose(latest_wrist_extrinsics(env), before)
     finally:
         env.close()
