@@ -31,12 +31,16 @@ from rcs_elrobot.hw import (
 import rcs
 from rcs import common
 
+# pynput raises an ImportError also when it is installed but cannot reach the desktop session, e.g. over SSH
+# without DISPLAY, so the error is kept for the warning.
+PYNPUT_IMPORT_ERROR: ImportError | None = None
 try:
     from pynput import keyboard
 
     HAS_PYNPUT = True
-except ImportError:
+except ImportError as e:
     HAS_PYNPUT = False
+    PYNPUT_IMPORT_ERROR = e
 
 logger = logging.getLogger(__name__)
 
@@ -158,7 +162,7 @@ class ElRobotLeaderOperator(BaseOperator):
             self._listener = keyboard.Listener(on_press=self._on_press)
             self._listener.start()
         else:
-            logger.warning("pynput not found. Keyboard triggers disabled.")
+            logger.warning("pynput could not be imported, keyboard triggers disabled: %s", PYNPUT_IMPORT_ERROR)
 
     def _on_press(self, key):
         try:

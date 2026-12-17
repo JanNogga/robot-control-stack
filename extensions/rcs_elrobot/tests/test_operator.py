@@ -404,11 +404,13 @@ def test_keyboard_commands_with_pynput(op):
     assert op.consume_commands() == TeleopCommands(sync_position=True)
 
 
-def test_without_pynput_keyboard_is_disabled(arm_cfg, caplog):
+def test_without_pynput_keyboard_is_disabled(monkeypatch, arm_cfg, caplog):
+    # pynput raises an ImportError when it cannot reach the desktop session, the warning carries its reason
+    monkeypatch.setattr(operator, "PYNPUT_IMPORT_ERROR", ImportError("failed to acquire X connection"))
     with caplog.at_level(logging.WARNING, logger=operator.__name__):
         op = ElRobotLeaderOperator(ElRobotLeaderConfig(arms={"right": arm_cfg}))
     op.close()
-    assert "Keyboard triggers disabled" in caplog.text
+    assert "keyboard triggers disabled: failed to acquire X connection" in caplog.text
 
 
 def drive(monkeypatch, tele: TeleopLoop, steps: int, on_step: typing.Callable[[int], None]):
