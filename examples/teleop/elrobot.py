@@ -15,6 +15,7 @@ Keys:
 - s: moves the robot to the leader within 3 seconds, then it follows the leader. Until s is pressed the robot
   holds its position.
 - r: marks the episode as failed and resets the env, press s to follow the leader again.
+- Ctrl+C: ends the session.
 
 With --record, each episode is recorded to DATASET_PATH, starting with its reset.
 """
@@ -119,6 +120,8 @@ def main():
     with env_rel.env, env_rel, tele:  # type: ignore
         try:
             tele.environment_step_loop()
+        except KeyboardInterrupt:
+            print("\nStopping.")
         finally:
             # the MuJoCo viewer subprocess can hang while it exits, end it instead of waiting for it
             for child in multiprocessing.active_children():
